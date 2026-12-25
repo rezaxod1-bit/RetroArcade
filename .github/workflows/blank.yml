@@ -1,74 +1,212 @@
+
 name: Build Retro Studio APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [ "main" ]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build Retro Studio
     runs-on: ubuntu-latest
 
     steps:
+      # 1. دریافت فایل‌های مخزن
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. نصب Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Extract RetroStudio
-        run: |
-          mkdir -p extracted
-          unzip -q RetroStudio.zip -d extracted
-          GRADLEW=$(find extracted -name gradlew -type f | head -n 1)
-          if [ -z "$GRADLEW" ]; then
-            echo "Android Gradle project not found in ZIP"
-            exit 1
-          fi
-          echo "PROJECT_DIR=$(realpath "$(dirname "$GRADLEW")")" >> "$GITHUB_ENV"
+      # 3. آماده‌سازی Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Download BlastEm game engine
+      # 4. استخراج پروژه اصلاح‌شده
+      - name: Extract Retro Studio project
         run: |
           set -euxo pipefail
-          JNI="$PROJECT_DIR/app/src/main/jniLibs"
-          for ABI in arm64-v8a armeabi-v7a; do
-            curl -fL --retry 3 -o core.zip "https://buildbot.libretro.com/nightly/android/latest/$ABI/blastem_libretro_android.so.zip"
-            mkdir -p "$JNI/$ABI"
-            unzip -p core.zip blastem_libretro_android.so > "$JNI/$ABI/libblastem_libretro.so"
-          done
-          mkdir -p "$PROJECT_DIR/app/src/main/assets/licenses"
-          curl -fL --retry 3 -o "$PROJECT_DIR/app/src/main/assets/licenses/BLASTEM-GPL-3.0.txt" https://raw.githubusercontent.com/libretro/blastem/libretro/COPYING
 
+          mkdir -p extracted
+
+          if [ ! -f "RetroStudio-with-games.zip" ]; then
+            echo "RetroStudio-with-games.zip not found in repository"
+            exit 1
+          fi
+
+          unzip -q RetroStudio-with-games.zip -d extracted
+
+          GRADLEW=$(find extracted -name gradlew -type f | head -n 1)
+
+          if [ -z "$GRADLEW" ]; then
+            echo "Android Gradle project not found"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(realpath "$(dirname "$GRADLEW")")
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      # 5. بررسی فایل‌های بازی
+      - name: Verify game ROM files
+        run: |
+          set -euxo pipefail
+
+          ROM_DIR="$PROJECT_DIR/app/src/main/assets/roms"
+
+          if [ ! -d "$ROM_DIR" ]; then
+            echo "ROM directory not found"
+            exit 1
+          fi
+
+          COUNT=$(find "$ROM_DIR" -maxdepth 1 -type f -name '*.bin' | wc -l)
+
+          echo "Found ROM files: $COUNT"
+
+          if [ "$COUNT" -ne 10 ]; then
+            echo "Expected 10 ROM files"
+            exit 1
+          fi
+
+          ls -lh "$ROM_DIR"
+
+      # 6. دانلود موتور BlastEm
+      - name: Download BlastEm engine
+        run: |
+          set -euxo pipefail
+
+          JNI="$PROJECT_DIR/app/src/main/jniLibs"
+
+          for ABI in arm64-v8a armeabi-v7a; do
+
+            mkdir -p "$JNI/$ABI"
+
+            curl -fL --retry 3 \
+              -o core.zip \
+              "https://buildbot.libretro.com/nightly/android/latest/$ABI/blastem_libretro_android.so.zip"
+
+            unzip -p core.zip blastem_libretro_android.so \
+              > "$JNI/$ABI/libblastem_libretro.so"
+
+            test -s "$JNI/$ABI/libblastem_libretro.so"
+
+            rm -f core.zip
+          done
+
+      # 7. دریافت مجوز موتور
+      - name: Download BlastEm license
+        run: |
+          set -euxo pipefail
+
+          mkdir -p "$PROJECT_DIR/app/src/main/assets/licenses"
+
+          curl -fL --retry 3 \
+            -o "$PROJECT_DIR/app/src/main/assets/licenses/BLASTEM-GPL-3.0.txt" \
+            https://raw.githubusercontent.com/libretro/blastem/libretro/COPYING
+
+      # 8. بررسی تنظیمات Gradle
+      - name: Check Gradle project
+        run: |
+          set -euxo pipefail
+
+          cd "$PROJECT_DIR"
+
+          chmod +x gradlew
+
+          echo "Gradle project:"
+          cat settings.gradle.kts
+
+          echo "Application configuration:"
+          cat app/build.gradle.kts
+
+      # 9. ساخت APK
       - name: Build Android APK
         env:
           KEY_DATA: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
+          set -euxo pipefail
+
           cd "$PROJECT_DIR"
-          if [ -n "$KEY_DATA" ]; then
+
+          if [ -n "${KEY_DATA:-}" ]; then
+
             echo "$KEY_DATA" | base64 -d > "$RUNNER_TEMP/release.jks"
+
             export KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
-            sh ./gradlew assembleRelease
-            BUILT=app/build/outputs/apk/release/app-release.apk
+
+            sh ./gradlew --no-daemon assembleRelease
+
+            BUILT="app/build/outputs/apk/release/app-release.apk"
+
           else
-            echo "::warning::No signing key found, building a test (debug) APK"
-            sh ./gradlew assembleDebug
-            BUILT=app/build/outputs/apk/debug/app-debug.apk
+
+            echo "No release signing key found."
+            echo "Building debug APK."
+
+            sh ./gradlew --no-daemon assembleDebug
+
+            BUILT="app/build/outputs/apk/debug/app-debug.apk"
+
           fi
+
+          if [ ! -f "$BUILT" ]; then
+            echo "APK output not found"
+            exit 1
+          fi
+
           mkdir -p "$GITHUB_WORKSPACE/output"
+
           cp "$BUILT" "$GITHUB_WORKSPACE/output/Retro Studio.apk"
 
-      - name: Check the engine is inside the APK
+      # 10. بررسی موتور و بازی‌ها داخل APK
+      - name: Verify APK contents
         run: |
-          unzip -l "output/Retro Studio.apk" | grep lib/arm64-v8a/libblastem_libretro.so
-          unzip -l "output/Retro Studio.apk" | grep lib/armeabi-v7a/libblastem_libretro.so
+          set -euxo pipefail
 
+          APK="$GITHUB_WORKSPACE/output/Retro Studio.apk"
+
+          echo "Checking BlastEm libraries..."
+
+          unzip -l "$APK" | grep \
+            'lib/arm64-v8a/libblastem_libretro.so'
+
+          unzip -l "$APK" | grep \
+            'lib/armeabi-v7a/libblastem_libretro.so'
+
+          echo "Checking ROM files..."
+
+          ROM_COUNT=$(unzip -Z1 "$APK" | grep -Ec \
+            '^assets/roms/[^/]+\.bin$')
+
+          echo "ROM files inside APK: $ROM_COUNT"
+
+          if [ "$ROM_COUNT" -ne 10 ]; then
+            echo "Not all game ROMs were packaged"
+            exit 1
+          fi
+
+          echo "APK verification completed."
+
+      # 11. نمایش حجم APK
+      - name: Show APK size
+        run: |
+          ls -lh "output/Retro Studio.apk"
+
+      # 12. تحویل فایل APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Retro Studio
+          name: Retro-Studio-APK
           path: output/Retro Studio.apk
           if-no-files-found: error
+          retention-days: 30
