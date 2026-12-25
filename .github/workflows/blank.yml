@@ -19,12 +19,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android NDK
-        uses: nttld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: r27c
-
       - name: Extract RetroStudio
         run: |
           mkdir -p extracted
@@ -37,5 +31,34 @@ jobs:
           echo "PROJECT_DIR=$(realpath "$(dirname "$GRADLEW")")" >> "$GITHUB_ENV"
 
       - name: Build BlastEm game engine
-        env:
-          NDK: ${{ steps.ndk.outputs.ndk-path
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch libretro https://github.com/libretro/blastem.git blastem
+          TOOLCHAIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          JNI="$PROJECT_DIR/app/src/main/jniLibs"
+          mkdir -p "$JNI/arm64-v8a" "$JNI/armeabi-v7a"
+          cd blastem
+          for PAIR in android-arm64:arm64-v8a android:armeabi-v7a; do
+            make -f Makefile.libretro clean || true
+            make -f Makefile.libretro -j2 platform="${PAIR%:*}" NDK_LLVM="$TOOLCHAIN" ANDROID_API=24
+            cp blastem_libretro_android.so "$JNI/${PAIR#*:}/libblastem_libretro.so"
+          done
+          mkdir -p "$PROJECT_DIR/app/src/main/assets/licenses"
+          cp COPYING "$PROJECT_DIR/app/src/main/assets/licenses/BLASTEM-GPL-3.0.txt"
+
+      - name: Build Android APK
+        run: |
+          cd "$PROJECT_DIR"
+          sh ./gradlew assembleDebug
+
+      - name: Check the engine is inside the APK
+        run: |
+          APK=$(find "$PROJECT_DIR" -name '*.apk' | head -n 1)
+          unzip -l "$APK" | grep libblastem_libretro.so
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RetroStudio-APK
+          path: extracted/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
