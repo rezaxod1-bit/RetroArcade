@@ -43,19 +43,32 @@ jobs:
           curl -fL --retry 3 -o "$PROJECT_DIR/app/src/main/assets/licenses/BLASTEM-GPL-3.0.txt" https://raw.githubusercontent.com/libretro/blastem/libretro/COPYING
 
       - name: Build Android APK
+        env:
+          KEY_DATA: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           cd "$PROJECT_DIR"
-          sh ./gradlew assembleDebug
+          if [ -n "$KEY_DATA" ]; then
+            echo "$KEY_DATA" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+            sh ./gradlew assembleRelease
+            BUILT=app/build/outputs/apk/release/app-release.apk
+          else
+            echo "::warning::No signing key found, building a test (debug) APK"
+            sh ./gradlew assembleDebug
+            BUILT=app/build/outputs/apk/debug/app-debug.apk
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cp "$BUILT" "$GITHUB_WORKSPACE/output/Retro Studio.apk"
 
       - name: Check the engine is inside the APK
         run: |
-          APK=$(find "$PROJECT_DIR" -name '*.apk' | head -n 1)
-          unzip -l "$APK" | grep lib/arm64-v8a/libblastem_libretro.so
-          unzip -l "$APK" | grep lib/armeabi-v7a/libblastem_libretro.so
+          unzip -l "output/Retro Studio.apk" | grep lib/arm64-v8a/libblastem_libretro.so
+          unzip -l "output/Retro Studio.apk" | grep lib/armeabi-v7a/libblastem_libretro.so
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: RetroStudio-APK
-          path: extracted/**/build/outputs/apk/debug/*.apk
+          name: Retro Studio
+          path: output/Retro Studio.apk
           if-no-files-found: error
