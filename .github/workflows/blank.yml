@@ -25,49 +25,81 @@ jobs:
       - name: Check project ZIP
         run: |
           if [ ! -f "RetroStudio-with-games.zip" ]; then
-            echo "ERROR: RetroStudio-with-games.zip not found in repository root."
+            echo "ERROR: RetroStudio-with-games.zip not found!"
             exit 1
           fi
 
-      - name: Extract RETRO STUDIO project
+      - name: Extract project
         run: |
           sudo apt-get update
           sudo apt-get install -y unzip
+
+          mkdir -p extracted
           unzip -o RetroStudio-with-games.zip -d extracted
-          PROJECT_DIR=$(find extracted -type f -name settings.gradle -o -name settings.gradle.kts | head -n 1 | xargs dirname)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Android project not found in ZIP."
+
+          PROJECT_FILE=$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: Android project not found!"
             exit 1
           fi
-          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project directory: $PROJECT_DIR"
 
       - name: Download BlastEm core
         run: |
+          set -e
+
           mkdir -p "$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a"
           mkdir -p "$PROJECT_DIR/app/src/main/jniLibs/armeabi-v7a"
 
-          curl -L \
-            "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/BlastEm/BlastEm_libretro_android.so.zip" \
-            -o blastem-arm64.zip
+          echo "Downloading ARM64 BlastEm..."
 
-          curl -L \
-            "https://buildbot.libretro.com/nightly/android/latest/armeabi-v7a/BlastEm/BlastEm_libretro_android.so.zip" \
-            -o blastem-arm32.zip
+          curl --fail --location --retry 3 \
+            "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/blastem_libretro_android.so.zip" \
+            --output blastem-arm64.zip
+
+          echo "Downloading ARM32 BlastEm..."
+
+          curl --fail --location --retry 3 \
+            "https://buildbot.libretro.com/nightly/android/latest/armeabi-v7a/blastem_libretro_android.so.zip" \
+            --output blastem-arm32.zip
+
+          echo "Checking downloaded ZIP files..."
+
+          unzip -t blastem-arm64.zip
+          unzip -t blastem-arm32.zip
+
+          mkdir -p blastem-arm64 blastem-arm32
 
           unzip -o blastem-arm64.zip -d blastem-arm64
           unzip -o blastem-arm32.zip -d blastem-arm32
 
-          ARM64_LIB=$(find blastem-arm64 -name '*_libretro_android.so' -o -name 'libretro.so' | head -n 1)
-          ARM32_LIB=$(find blastem-arm32 -name '*_libretro_android.so' -o -name 'libretro.so' | head -n 1)
+          ARM64_LIB=$(find blastem-arm64 -type f -name 'blastem_libretro_android.so' | head -n 1)
+          ARM32_LIB=$(find blastem-arm32 -type f -name 'blastem_libretro_android.so' | head -n 1)
 
-          if [ -z "$ARM64_LIB" ] || [ -z "$ARM32_LIB" ]; then
-            echo "ERROR: BlastEm library not found."
-            find blastem-arm64 blastem-arm32 -type f
+          if [ -z "$ARM64_LIB" ]; then
+            echo "ERROR: ARM64 BlastEm library not found!"
+            find blastem-arm64 -type f
             exit 1
           fi
 
-          cp "$ARM64_LIB" "$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libblastem_libretro.so"
-          cp "$ARM32_LIB" "$PROJECT_DIR/app/src/main/jniLibs/armeabi-v7a/libblastem_libretro.so"
+          if [ -z "$ARM32_LIB" ]; then
+            echo "ERROR: ARM32 BlastEm library not found!"
+            find blastem-arm32 -type f
+            exit 1
+          fi
+
+          cp "$ARM64_LIB" \
+            "$PROJECT_DIR/app/src/main/jniLibs/arm64-v8a/libblastem_libretro.so"
+
+          cp "$ARM32_LIB" \
+            "$PROJECT_DIR/app/src/main/jniLibs/armeabi-v7a/libblastem_libretro.so"
+
+          echo "BlastEm libraries installed successfully."
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
@@ -77,14 +109,17 @@ jobs:
 
       - name: Verify APK
         run: |
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk" -name '*.apk' | head -n 1)
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' | head -n 1)
+
           if [ -z "$APK" ]; then
-            echo "ERROR: APK was not generated."
+            echo "ERROR: APK was not generated!"
             exit 1
           fi
-          echo "APK generated: $APK"
+
           mkdir -p output
           cp "$APK" output/RETRO-STUDIO.apk
+
+          echo "APK created successfully!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
